@@ -91,9 +91,6 @@ Run the automated [install.sh](install.sh) script:
 
 # Or install for local development (creates a symbolic link)
 ./install.sh --link
-
-# Or install remotely via curl in one line
-curl -fsSL https://raw.githubusercontent.com/shrobin13/omarchy-global-window-tree/main/install.sh | bash
 ```
 
 The script copies (or symlinks) the plugin into `~/.config/omarchy/plugins/io.github.shrobin13.global-window-tree`, validates the manifest, rescans plugins in `omarchy-shell`, and auto-enables the plugin.
@@ -129,9 +126,6 @@ omarchy plugin remove io.github.shrobin13.global-window-tree --yes
 ```bash
 # From the repository directory:
 ./remove.sh --yes
-
-# Or remotely via curl:
-curl -fsSL https://raw.githubusercontent.com/shrobin13/omarchy-global-window-tree/main/remove.sh | bash
 ```
 
 ### Method 3: Manual Removal

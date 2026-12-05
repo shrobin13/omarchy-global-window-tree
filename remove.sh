@@ -37,7 +37,6 @@ Options:
 Examples:
   ./remove.sh
   ./remove.sh --yes
-  curl -fsSL https://raw.githubusercontent.com/shrobin13/omarchy-global-window-tree/main/remove.sh | bash
 EOF
 }
 

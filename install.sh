@@ -41,7 +41,7 @@ Options:
 Examples:
   ./install.sh             # Standard install (copies plugin files)
   ./install.sh --link      # Dev install (symlinks current directory)
-  curl -fsSL https://raw.githubusercontent.com/shrobin13/omarchy-global-window-tree/main/install.sh | bash
+  ./install.sh --yes       # Non-interactive standard install
 EOF
 }
 
