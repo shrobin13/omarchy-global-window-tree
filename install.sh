@@ -79,10 +79,10 @@ while (( $# > 0 )); do
   esac
 done
 
-# Determine if we are running inside the repository directory
+# Determine if we are running inside the repository directory (resolve physical path)
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
 IS_LOCAL_SOURCE=false
@@ -99,26 +99,75 @@ fi
 
 mkdir -p "$PLUGINS_DIR"
 
-# Clean up existing installation if present
-if [[ -L "$TARGET_DIR" || -d "$TARGET_DIR" ]]; then
-  if [[ "$ASSUME_YES" == false && -t 0 ]]; then
-    read -rp "An existing installation was found at $TARGET_DIR. Overwrite? [Y/n] " response
-    if [[ "$response" =~ ^[Nn] ]]; then
-      log_info "Installation cancelled by user."
-      exit 0
-    fi
-  fi
-  log_info "Removing existing installation at $TARGET_DIR..."
-  rm -rf "$TARGET_DIR"
+# Guard against source and destination resolving to the same checkout
+TARGET_REAL=""
+if [[ -e "$TARGET_DIR" ]]; then
+  TARGET_REAL="$(cd -P -- "$TARGET_DIR" 2>/dev/null && pwd || true)"
 fi
 
-if [[ "$IS_LOCAL_SOURCE" == true ]]; then
-  if [[ "$USE_SYMLINK" == true ]]; then
-    log_info "Creating symbolic link: $SCRIPT_DIR -> $TARGET_DIR"
-    ln -sfn "$SCRIPT_DIR" "$TARGET_DIR"
+SAME_CHECKOUT=false
+if [[ "$IS_LOCAL_SOURCE" == true && -n "$TARGET_REAL" && "$SCRIPT_DIR" == "$TARGET_REAL" ]]; then
+  if [[ -L "$TARGET_DIR" && "$USE_SYMLINK" == true ]]; then
+    SAME_CHECKOUT=true
   else
-    log_info "Copying files from local source ($SCRIPT_DIR) to $TARGET_DIR..."
-    mkdir -p "$TARGET_DIR"
+    log_error "Source ($SCRIPT_DIR) and destination ($TARGET_DIR) resolve to the same checkout; refusing to overwrite."
+    exit 1
+  fi
+fi
+
+validate_plugin_dir() {
+  local dir="$1"
+  if command -v omarchy-plugin-validate &>/dev/null; then
+    log_info "Validating plugin manifest..."
+    if omarchy-plugin-validate "$dir"; then
+      log_success "Manifest validated successfully."
+    else
+      log_error "Plugin validation failed."
+      return 1
+    fi
+  elif command -v omarchy &>/dev/null; then
+    log_info "Validating plugin manifest..."
+    if omarchy plugin validate "$dir"; then
+      log_success "Manifest validated successfully."
+    else
+      log_error "Plugin validation failed."
+      return 1
+    fi
+  fi
+}
+
+confirm_overwrite() {
+  if [[ -L "$TARGET_DIR" || -d "$TARGET_DIR" ]]; then
+    if [[ "$ASSUME_YES" == false && -t 0 ]]; then
+      read -rp "An existing installation was found at $TARGET_DIR. Overwrite? [Y/n] " response
+      if [[ "$response" =~ ^[Nn] ]]; then
+        log_info "Installation cancelled by user."
+        exit 0
+      fi
+    fi
+  fi
+}
+
+if [[ "$SAME_CHECKOUT" == true ]]; then
+  validate_plugin_dir "$SCRIPT_DIR"
+  log_info "Already symlinked at $TARGET_DIR."
+elif [[ "$IS_LOCAL_SOURCE" == true && "$USE_SYMLINK" == true ]]; then
+  validate_plugin_dir "$SCRIPT_DIR"
+  confirm_overwrite
+  if [[ -L "$TARGET_DIR" || -d "$TARGET_DIR" ]]; then
+    log_info "Removing existing installation at $TARGET_DIR..."
+    rm -rf "$TARGET_DIR"
+  fi
+  log_info "Creating symbolic link: $SCRIPT_DIR -> $TARGET_DIR"
+  ln -sfn "$SCRIPT_DIR" "$TARGET_DIR"
+else
+  STAGE_ROOT="$(mktemp -d "$PLUGINS_DIR/.staging.${PLUGIN_ID}.XXXXXX")"
+  trap 'rm -rf "$STAGE_ROOT"' EXIT
+  STAGED_DIR="$STAGE_ROOT/plugin"
+
+  if [[ "$IS_LOCAL_SOURCE" == true ]]; then
+    log_info "Staging files from local source ($SCRIPT_DIR)..."
+    mkdir -p "$STAGED_DIR"
     cp -r \
       "$SCRIPT_DIR/manifest.json" \
       "$SCRIPT_DIR/GlobalWindowTree.qml" \
@@ -126,32 +175,29 @@ if [[ "$IS_LOCAL_SOURCE" == true ]]; then
       "$SCRIPT_DIR/Tree.js" \
       "$SCRIPT_DIR/components" \
       "$SCRIPT_DIR/assets" \
-      "$TARGET_DIR/"
-    
-    # Copy optional directories if present
-    [[ -d "$SCRIPT_DIR/hyprland" ]] && cp -r "$SCRIPT_DIR/hyprland" "$TARGET_DIR/" || true
-    [[ -f "$SCRIPT_DIR/README.md" ]] && cp "$SCRIPT_DIR/README.md" "$TARGET_DIR/" || true
-    [[ -f "$SCRIPT_DIR/LICENSE" ]] && cp "$SCRIPT_DIR/LICENSE" "$TARGET_DIR/" || true
-  fi
-else
-  log_info "Cloning plugin from $REPO_URL..."
-  if ! command -v git &>/dev/null; then
-    log_error "git is required to clone the repository."
-    exit 1
-  fi
-  git clone --depth=1 "$REPO_URL" "$TARGET_DIR"
-fi
+      "$STAGED_DIR/"
 
-# Validate plugin manifest if omarchy validator is available
-if command -v omarchy-plugin-validate &>/dev/null; then
-  log_info "Validating plugin manifest..."
-  if omarchy-plugin-validate "$TARGET_DIR"; then
-    log_success "Manifest validated successfully."
+    # Copy optional directories if present
+    [[ -d "$SCRIPT_DIR/hyprland" ]] && cp -r "$SCRIPT_DIR/hyprland" "$STAGED_DIR/" || true
+    [[ -f "$SCRIPT_DIR/README.md" ]] && cp "$SCRIPT_DIR/README.md" "$STAGED_DIR/" || true
+    [[ -f "$SCRIPT_DIR/LICENSE" ]] && cp "$SCRIPT_DIR/LICENSE" "$STAGED_DIR/" || true
   else
-    log_warn "Plugin validation returned a warning. Please check the manifest."
+    log_info "Cloning plugin from $REPO_URL..."
+    if ! command -v git &>/dev/null; then
+      log_error "git is required to clone the repository."
+      exit 1
+    fi
+    git clone --depth=1 "$REPO_URL" "$STAGED_DIR"
   fi
-elif command -v omarchy &>/dev/null; then
-  omarchy plugin validate "$TARGET_DIR" 2>/dev/null || true
+
+  validate_plugin_dir "$STAGED_DIR"
+  confirm_overwrite
+
+  if [[ -L "$TARGET_DIR" || -d "$TARGET_DIR" ]]; then
+    log_info "Removing existing installation at $TARGET_DIR..."
+    rm -rf "$TARGET_DIR"
+  fi
+  mv "$STAGED_DIR" "$TARGET_DIR"
 fi
 
 # Rescan plugins in omarchy-shell
